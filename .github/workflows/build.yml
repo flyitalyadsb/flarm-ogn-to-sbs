@@ -1,0 +1,81 @@
+name: build
+
+# Tests, then the image: built, smoke-tested against the live OGN feed with the production
+# arguments, and on a push published as ghcr.io/flyitalyadsb/flarm-ogn-to-sbs:sha-<commit>
+# (plus :main from main). Never :latest: deployments pin a digest, so publishing an image changes
+# nothing that runs.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # A branch of this repository is tested by its push; pull requests run here only from forks.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"  # the image's (Dockerfile)
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_main.py
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (linux/amd64)
+        run: |
+          docker build --platform linux/amd64 \
+            --label org.opencontainers.image.source="https://github.com/${GITHUB_REPOSITORY}" \
+            --label org.opencontainers.image.revision="${GITHUB_SHA}" \
+            -t flarm:ci .
+      - name: Smoke run (production arguments, live OGN feed)
+        run: |
+          docker run -d --name flarm -p 127.0.0.1:3024:3024 flarm:ci \
+            --host=0.0.0.0 --listen-on=3024 --only-messages-with-icao
+          trap 'docker logs flarm 2>&1 | tail -n 40' EXIT
+          # Docker's port proxy accepts (and then closes) connections before the process listens.
+          for _ in $(seq 1 60); do
+            docker logs flarm 2>&1 | grep -q "Listening for incoming connections" && break
+            sleep 1
+          done
+          python3 smoke.py 127.0.0.1 3024 300 60
+          [ "$(docker inspect -f '{{.State.Running}}' flarm)" = "true" ]
+      - name: Publish
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY}"
+          tags=("sha-${GITHUB_SHA}")
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then tags+=("main"); fi
+          for t in "${tags[@]}"; do
+            docker tag flarm:ci "$image:$t"
+            if ! docker push "$image:$t"; then
+              # The package predates this workflow (pushed by hand in 2023), so it is not linked to
+              # the repository: an org admin must add it once (package settings, Manage Actions
+              # access, flyitalyadsb/flarm-ogn-to-sbs, role Write).
+              echo "::error::push refused: give this repository Write in the package's Manage Actions access"
+              exit 1
+            fi
+          done
+          digest="$(docker inspect -f '{{index .RepoDigests 0}}' "$image:sha-${GITHUB_SHA}")"
+          echo "published $digest (tags: ${tags[*]})" | tee -a "$GITHUB_STEP_SUMMARY"
