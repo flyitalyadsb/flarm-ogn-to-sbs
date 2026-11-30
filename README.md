@@ -8,7 +8,7 @@ into a Basestation
 
 ## 🌟 Features
 
-- 🔄 Converts Flarm OGN data to the SBS format.
+- 🔄 Converts Flarm OGN data to the SBS format: `MSG,3` lines with the beacon's altitude in feet, ground speed in knots, track in degrees and vertical rate in feet per minute, as SBS readers (readsb, dump1090, VRS) expect.
 - 🔗 Forwards the data to prevalent ADS-B servers.
 - 🔍 Option to process only gliders, paragliders, etc., broadcasting a genuine ICAO code and filter data by location coordinates
 

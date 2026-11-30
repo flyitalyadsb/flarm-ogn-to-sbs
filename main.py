@@ -22,6 +22,7 @@ import time
 
 import pytz
 from ogn.parser import parse, ParseError
+from ogn.parser.utils import FEETS_TO_METER, FPM_TO_MS, KNOTS_TO_MS, KPH_TO_MS
 
 logger = logging.getLogger("MAIN")
 
@@ -283,10 +284,28 @@ class SBSPusher:
             self.socket = None
 
 
+def _aprs_whole(value, factor):
+    """An ogn-parser value back in the beacon's own unit, as a whole number. ogn-parser made it
+    as <APRS integer> * factor, so this is that integer again (round() absorbs the float error)."""
+    return str(round(value / factor))
+
+
 def build_sbs_message(beacon, timezone="Europe/Rome", now=None):
-    """Constructs the SBS message."""
+    """One SBS (BaseStation) MSG,3 line.
+
+    SBS wants altitude in feet, ground speed in knots, track in degrees and vertical rate in
+    feet per minute, as whole numbers. The APRS beacon has exactly those (A=006498, 327/149,
+    -3959fpm), but ogn-parser turns them into metres, km/h and m/s; they go back with the
+    parser's own factors, so the line carries the beacon's integers. A missing value is an
+    empty field (readsb's sbs_in then leaves that value as it was).
+    """
     if now is None:
         now = datetime.datetime.now(pytz.timezone(timezone))
+
+    altitude = beacon.get("altitude")          # m (APRS A=, feet above MSL)
+    ground_speed = beacon.get("ground_speed")  # km/h (APRS speed, knots)
+    track = beacon.get("track")                # degrees (APRS course)
+    climb_rate = beacon.get("climb_rate")      # m/s (OGN comment, feet per minute)
 
     # Create base SBS string with required fields
     sbs_parts = [
@@ -296,12 +315,14 @@ def build_sbs_message(beacon, timezone="Europe/Rome", now=None):
         beacon["timestamp"].strftime("%Y/%m/%d,%X.%f")[:23],
         now.strftime("%Y/%m/%d,%X.%f")[:23],
         "",
-        str(int(beacon.get("altitude"))) if beacon.get("altitude") and beacon["altitude"] else "",
-        str(beacon.get("ground_speed", "")) or "",
-        str(beacon.get("track", "")) or "",
+        # 0 stays empty, as it always has.
+        _aprs_whole(altitude, FEETS_TO_METER) if altitude else "",
+        _aprs_whole(ground_speed, KNOTS_TO_MS / KPH_TO_MS) if ground_speed is not None else "",
+        str(int(track)) if track is not None else "",
         str(beacon["latitude"]),
         str(beacon["longitude"]),
-        ",,,,,"
+        _aprs_whole(climb_rate, FPM_TO_MS) if climb_rate is not None else "",
+        ",,,,"
     ]
     sbs = ','.join(sbs_parts) + chr(13) + chr(10)  # Device Control 3 (oft. XOFF) Data Line Escape
     return sbs
