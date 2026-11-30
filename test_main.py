@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests of main.py: the SBS lines are byte-for-byte those of the image that ran until now, and
-serving never waits for a slow client. Needs requirements.txt. Run: python -m unittest -v test_main.py"""
+"""Tests of main.py: the SBS lines are those of the image that ran until 2026-11 with SBS's units
+(feet, knots, feet/minute) in place of ogn-parser's, and serving never waits for a slow client.
+Needs requirements.txt. Run: python -m unittest -v test_main.py"""
 import datetime
 import logging
 import socket
@@ -26,9 +27,10 @@ SYNTHETIC = [
     {"address": "4B0E3A", "timestamp": TS, "latitude": 45.0, "longitude": 9.0, "altitude": 0.0, "ground_speed": 0.0, "track": 0},
     {"address": "4B0E3A", "timestamp": TS, "latitude": 45.0, "longitude": 9.0, "altitude": 12.9},
 ]
-# What the previous image (ghcr.io/flyitalyadsb/flarm-ogn-to-sbs:latest, sha256:45147daa..., built
-# from a79da7e with ogn-client 1.2.1 and pytz 2023.3.post1) made of the beacons above, clock frozen at NOW.
-GOLDEN = [
+# What the image that ran until 2026-11 (ghcr.io/flyitalyadsb/flarm-ogn-to-sbs:latest,
+# sha256:45147daa..., built from a79da7e with ogn-client 1.2.1 and pytz 2023.3.post1) made of the
+# beacons above, clock frozen at NOW: altitude in metres, speed in km/h, no vertical rate.
+PREVIOUS = [
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:23:19.000,2026/11/30,09:15:42.123,,1980,275.921952624379,327,47.19583333333333,8.043166666666666,,,,,,\r\n',
     'MSG,3,1,1,3D3A2C,1,2026/11/30,07:55:53.000,2026/11/30,09:15:42.123,,448,0.0,0,48.777316666666664,11.5556,,,,,,\r\n',
     'MSG,3,1,1,DDA5BA,1,2026/11/30,07:58:29.000,2026/11/30,09:15:42.123,,1683,90.7394340845273,342,44.25683333333333,6.0005,,,,,,\r\n',
@@ -36,6 +38,19 @@ GOLDEN = [
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,0.0,0,45.0,9.0,,,,,,\r\n',
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,12,,,45.0,9.0,,,,,,\r\n',
 ]
+# The same beacons now: field 12 altitude in feet, 13 ground speed in knots, 17 vertical rate in
+# feet/minute, i.e. the integers of the APRS lines themselves (A=006498, 327/149, -3959fpm).
+GOLDEN = [
+    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:23:19.000,2026/11/30,09:15:42.123,,6498,149,327,47.19583333333333,8.043166666666666,-3959,,,,,\r\n',
+    'MSG,3,1,1,3D3A2C,1,2026/11/30,07:55:53.000,2026/11/30,09:15:42.123,,1473,0,0,48.777316666666664,11.5556,0,,,,,\r\n',
+    'MSG,3,1,1,DDA5BA,1,2026/11/30,07:58:29.000,2026/11/30,09:15:42.123,,5524,49,342,44.25683333333333,6.0005,-454,,,,,\r\n',
+    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,,,-33.5,-70.25,,,,,,\r\n',
+    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,0,0,45.0,9.0,,,,,,\r\n',
+    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,42,,,45.0,9.0,,,,,,\r\n',
+]
+# SBS fields (1-based, as readsb's net_io.c decodeSbsLine reads them): 12 altitude ft,
+# 13 ground speed kt, 14 track deg, 17 vertical rate ft/min.
+ALT, GS, TRACK, VRATE = 12, 13, 14, 17
 
 
 def line(i):
@@ -78,10 +93,61 @@ class Reader(threading.Thread):
         self.closed.set()
 
 
+def fields(sbs):
+    """SBS line -> {field number: text}, split as readsb does (22 fields)."""
+    parts = sbs.rstrip("\r\n").split(",")
+    assert len(parts) == 22, sbs
+    return {i + 1: v for i, v in enumerate(parts)}
+
+
 class SBSLines(unittest.TestCase):
-    def test_byte_identical_to_the_previous_image(self):
-        beacons = [parse(l, reference_timestamp=REF, calculate_relations=True) for l in LINES] + SYNTHETIC
-        self.assertEqual([main.build_sbs_message(b, "Europe/Rome", now=NOW) for b in beacons], GOLDEN)
+    def setUp(self):
+        self.beacons = [parse(l, reference_timestamp=REF, calculate_relations=True) for l in LINES] + SYNTHETIC
+        self.lines = [main.build_sbs_message(b, "Europe/Rome", now=NOW) for b in self.beacons]
+
+    def test_golden(self):
+        self.assertEqual(self.lines, GOLDEN)
+
+    def test_only_the_unit_fields_differ_from_the_previous_image(self):
+        for old, new in zip(PREVIOUS, self.lines):
+            o, n = fields(old), fields(new)
+            self.assertLessEqual({i for i in o if o[i] != n[i]}, {ALT, GS, VRATE}, new)
+
+    def test_the_beacons_own_integers(self):
+        # A=006498 327/149 -3959fpm, A=001473 000/000 +000fpm, A=005524 342/049 -454fpm.
+        want = [("6498", "149", "327", "-3959"), ("1473", "0", "0", "0"), ("5524", "49", "342", "-454")]
+        got = [(f[ALT], f[GS], f[TRACK], f[VRATE]) for f in map(fields, self.lines[:3])]
+        self.assertEqual(got, want)
+
+    def test_every_aprs_value_comes_back_exactly(self):
+        # ogn-parser's own conversions (ogn/parser/parse.py, aprs_comment/*), undone by main.py.
+        from ogn.parser.utils import FEETS_TO_METER, FPM_TO_MS, KNOTS_TO_MS, KPH_TO_MS
+        b = {"address": "4B0E3A", "timestamp": TS, "latitude": 45.0, "longitude": 9.0}
+        for ft in range(-1500, 70001):
+            if ft:  # 0 is an empty field (test_missing_values_are_empty_fields)
+                f = fields(main.build_sbs_message({**b, "altitude": ft * FEETS_TO_METER}, now=NOW))
+                self.assertEqual(f[ALT], str(ft))
+        for kt in range(0, 1000):
+            f = fields(main.build_sbs_message({**b, "ground_speed": kt * KNOTS_TO_MS / KPH_TO_MS}, now=NOW))
+            self.assertEqual(f[GS], str(kt))
+        for fpm in range(-20000, 20001):
+            f = fields(main.build_sbs_message({**b, "climb_rate": fpm * FPM_TO_MS}, now=NOW))
+            self.assertEqual(f[VRATE], str(fpm))
+
+    def test_missing_values_are_empty_fields(self):
+        # No course/speed extension: ogn-parser sets ground_speed and track to None. The old image
+        # wrote "None" there, which readsb rejects field by field ("SBS badValue").
+        b = parse("ICA4B0E3A>OGFLR,qAS,Letzi:/072319h4711.75N\\00802.59E^/A=006498 id154B0E3A -3959fpm "
+                  "+0.0rot 19.0dB 0e -3.7kHz gps1x1", reference_timestamp=REF, calculate_relations=True)
+        self.assertIsNone(b["ground_speed"])
+        self.assertIsNone(b["track"])
+        f = fields(main.build_sbs_message(b, now=NOW))
+        self.assertEqual((f[ALT], f[GS], f[TRACK], f[VRATE]), ("6498", "", "", "-3959"))
+        f = fields(main.build_sbs_message(SYNTHETIC[0], now=NOW))
+        self.assertEqual((f[ALT], f[GS], f[TRACK], f[VRATE]), ("", "", "", ""))
+        # Altitude 0 stays empty, as before.
+        f = fields(main.build_sbs_message(SYNTHETIC[1], now=NOW))
+        self.assertEqual((f[ALT], f[GS], f[TRACK]), ("", "0", "0"))
 
     def test_handler_filters_and_forwards(self):
         class Fake:
@@ -106,7 +172,7 @@ class SBSLines(unittest.TestCase):
         self.assertEqual([d.decode() for d in server.got], pusher.got)
         self.assertTrue(server.got[0].startswith(b"MSG,3,1,1,4B0E3A,1,"))
         self.assertTrue(server.got[1].startswith(b"MSG,3,1,1,3D3A2C,1,"))
-        self.assertTrue(all(d.endswith(b",,,,,,\r\n") for d in server.got))
+        self.assertTrue(all(d.endswith(b",,,,,\r\n") and d.count(b",") == 21 for d in server.got))
 
 
 class Args(unittest.TestCase):
