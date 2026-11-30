@@ -50,6 +50,11 @@ jobs:
           docker run -d --name flarm -p 127.0.0.1:3024:3024 flarm:ci \
             --host=0.0.0.0 --listen-on=3024 --only-messages-with-icao
           trap 'docker logs flarm 2>&1 | tail -n 40' EXIT
+          # Docker's port proxy accepts (and then closes) connections before the process listens.
+          for _ in $(seq 1 60); do
+            docker logs flarm 2>&1 | grep -q "Listening for incoming connections" && break
+            sleep 1
+          done
           python3 smoke.py 127.0.0.1 3024 300 60
           [ "$(docker inspect -f '{{.State.Running}}' flarm)" = "true" ]
       - name: Publish
