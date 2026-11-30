@@ -1,0 +1,7 @@
+.git
+.github
+__pycache__
+venv
+.idea
+test_main.py
+smoke.py
