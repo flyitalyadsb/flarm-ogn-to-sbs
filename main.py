@@ -27,9 +27,10 @@ logger = logging.getLogger("MAIN")
 
 DEFAULT_PUSH_PORT = 30003
 # Per-client queue limit. The kernel's own send buffer comes first; this is what a client may
-# fall behind on top of it before it is disconnected. An SBS line is ~100 bytes: 1 MiB is
-# ~10,000 lines, tens of seconds even at the busiest OGN hours.
-DEFAULT_CLIENT_BUFFER = 1024 * 1024
+# fall behind on top of it before it is disconnected. An SBS line is ~130 bytes: 256 KiB is
+# ~2,000 lines, about 3 minutes of the ICAO-only feed on a winter evening (~11 lines/s) and
+# still several seconds at many times that rate. A client that reads at all never gets near it.
+DEFAULT_CLIENT_BUFFER = 256 * 1024
 
 
 class _Client:

@@ -69,7 +69,13 @@ jobs:
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then tags+=("main"); fi
           for t in "${tags[@]}"; do
             docker tag flarm:ci "$image:$t"
-            docker push "$image:$t"
+            if ! docker push "$image:$t"; then
+              # The package predates this workflow (pushed by hand in 2023), so it is not linked to
+              # the repository: an org admin must add it once (package settings, Manage Actions
+              # access, flyitalyadsb/flarm-ogn-to-sbs, role Write).
+              echo "::error::push refused: give this repository Write in the package's Manage Actions access"
+              exit 1
+            fi
           done
           digest="$(docker inspect -f '{{index .RepoDigests 0}}' "$image:sha-${GITHUB_SHA}")"
           echo "published $digest (tags: ${tags[*]})" | tee -a "$GITHUB_STEP_SUMMARY"

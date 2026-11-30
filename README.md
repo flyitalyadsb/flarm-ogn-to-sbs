@@ -61,7 +61,7 @@ Here's a breakdown of the available script options:
 
 - `--listen-on`: Sets the utility to listen mode on the given port number. Useful if you want the utility to act as a server and wait for incoming connections (e.g. readsb's `--net-connector=<host>,<port>,sbs_in`). Without `--port`, it only serves; with both, it does both.
 
-- `--client-buffer`: With `--listen-on`, how many bytes a client may fall behind before it is disconnected (default 1048576). Each client is written to with non-blocking sends and has its own queue, so a slow or stuck client never holds up the others: once its queue would pass this limit it is dropped (logged as `Dropping client ...`) and can reconnect.
+- `--client-buffer`: With `--listen-on`, how many bytes a client may fall behind before it is disconnected (default 262144). Each client is written to with non-blocking sends and has its own queue, so a slow or stuck client never holds up the others: once its queue would pass this limit it is dropped (logged as `Dropping client ...`) and can reconnect.
 
 - `--only-messages-with-icao`: If set, the utility will only forward messages to readsb that contain an ICAO address.
 
