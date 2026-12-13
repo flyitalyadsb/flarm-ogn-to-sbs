@@ -297,7 +297,9 @@ def build_sbs_message(beacon, timezone="Europe/Rome", now=None):
     feet per minute, as whole numbers. The APRS beacon has exactly those (A=006498, 327/149,
     -3959fpm), but ogn-parser turns them into metres, km/h and m/s; they go back with the
     parser's own factors, so the line carries the beacon's integers. A missing value is an
-    empty field (readsb's sbs_in then leaves that value as it was).
+    empty field (readsb's sbs_in then leaves that value as it was). So is the course 000: in
+    APRS a course is 001-360 (360 = north) and 000 means unknown, which ogn-parser turns into
+    track 0; sent as 0 it would be a track due north.
     """
     if now is None:
         now = datetime.datetime.now(pytz.timezone(timezone))
@@ -318,7 +320,7 @@ def build_sbs_message(beacon, timezone="Europe/Rome", now=None):
         # 0 stays empty, as it always has.
         _aprs_whole(altitude, FEETS_TO_METER) if altitude else "",
         _aprs_whole(ground_speed, KNOTS_TO_MS / KPH_TO_MS) if ground_speed is not None else "",
-        str(int(track)) if track is not None else "",
+        str(int(track)) if track else "",  # None (no course) or 0 (APRS 000, unknown)
         str(beacon["latitude"]),
         str(beacon["longitude"]),
         _aprs_whole(climb_rate, FPM_TO_MS) if climb_rate is not None else "",
