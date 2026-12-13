@@ -39,13 +39,14 @@ PREVIOUS = [
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,12,,,45.0,9.0,,,,,,\r\n',
 ]
 # The same beacons now: field 12 altitude in feet, 13 ground speed in knots, 17 vertical rate in
-# feet/minute, i.e. the integers of the APRS lines themselves (A=006498, 327/149, -3959fpm).
+# feet/minute, i.e. the integers of the APRS lines themselves (A=006498, 327/149, -3959fpm); field
+# 14 track is empty for the course 000, which in APRS means unknown (test_course_000_is_unknown).
 GOLDEN = [
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:23:19.000,2026/11/30,09:15:42.123,,6498,149,327,47.19583333333333,8.043166666666666,-3959,,,,,\r\n',
-    'MSG,3,1,1,3D3A2C,1,2026/11/30,07:55:53.000,2026/11/30,09:15:42.123,,1473,0,0,48.777316666666664,11.5556,0,,,,,\r\n',
+    'MSG,3,1,1,3D3A2C,1,2026/11/30,07:55:53.000,2026/11/30,09:15:42.123,,1473,0,,48.777316666666664,11.5556,0,,,,,\r\n',
     'MSG,3,1,1,DDA5BA,1,2026/11/30,07:58:29.000,2026/11/30,09:15:42.123,,5524,49,342,44.25683333333333,6.0005,-454,,,,,\r\n',
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,,,-33.5,-70.25,,,,,,\r\n',
-    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,0,0,45.0,9.0,,,,,,\r\n',
+    'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,,0,,45.0,9.0,,,,,,\r\n',
     'MSG,3,1,1,4B0E3A,1,2026/11/30,07:59:01.500,2026/11/30,09:15:42.123,,42,,,45.0,9.0,,,,,,\r\n',
 ]
 # SBS fields (1-based, as readsb's net_io.c decodeSbsLine reads them): 12 altitude ft,
@@ -109,13 +110,16 @@ class SBSLines(unittest.TestCase):
         self.assertEqual(self.lines, GOLDEN)
 
     def test_only_the_unit_fields_differ_from_the_previous_image(self):
+        # ... and the track where the previous image wrote 0 for the course 000 (unknown).
         for old, new in zip(PREVIOUS, self.lines):
             o, n = fields(old), fields(new)
-            self.assertLessEqual({i for i in o if o[i] != n[i]}, {ALT, GS, VRATE}, new)
+            allowed = {ALT, GS, VRATE} | ({TRACK} if o[TRACK] == "0" else set())
+            self.assertLessEqual({i for i in o if o[i] != n[i]}, allowed, new)
 
     def test_the_beacons_own_integers(self):
-        # A=006498 327/149 -3959fpm, A=001473 000/000 +000fpm, A=005524 342/049 -454fpm.
-        want = [("6498", "149", "327", "-3959"), ("1473", "0", "0", "0"), ("5524", "49", "342", "-454")]
+        # A=006498 327/149 -3959fpm, A=001473 000/000 +000fpm, A=005524 342/049 -454fpm. The
+        # course 000 is unknown: an empty track, not 0 (north).
+        want = [("6498", "149", "327", "-3959"), ("1473", "0", "", "0"), ("5524", "49", "342", "-454")]
         got = [(f[ALT], f[GS], f[TRACK], f[VRATE]) for f in map(fields, self.lines[:3])]
         self.assertEqual(got, want)
 
@@ -145,9 +149,21 @@ class SBSLines(unittest.TestCase):
         self.assertEqual((f[ALT], f[GS], f[TRACK], f[VRATE]), ("6498", "", "", "-3959"))
         f = fields(main.build_sbs_message(SYNTHETIC[0], now=NOW))
         self.assertEqual((f[ALT], f[GS], f[TRACK], f[VRATE]), ("", "", "", ""))
-        # Altitude 0 stays empty, as before.
+        # Altitude 0 stays empty, as before; track 0 (the course 000, unknown) too.
         f = fields(main.build_sbs_message(SYNTHETIC[1], now=NOW))
-        self.assertEqual((f[ALT], f[GS], f[TRACK]), ("", "0", "0"))
+        self.assertEqual((f[ALT], f[GS], f[TRACK]), ("", "0", ""))
+
+    def test_course_000_is_unknown(self):
+        # APRS course: 001-360 (360 = north), 000 = unknown. ogn-parser gives track 0 for 000;
+        # readsb took it as a track due north (whole degrees, on the map and in the API).
+        aprs = ("ICA4B0E3A>OGFLR,qAS,Letzi:/072319h4711.75N\\00802.59E^{:03d}/049/A=006498 id154B0E3A "
+                "-3959fpm +0.0rot 19.0dB 0e -3.7kHz gps1x1")
+        for course in range(0, 361):
+            b = parse(aprs.format(course), reference_timestamp=REF, calculate_relations=True)
+            self.assertEqual(b["track"], course)
+            f = fields(main.build_sbs_message(b, now=NOW))
+            self.assertEqual(f[TRACK], str(course) if course else "", course)
+            self.assertEqual(f[GS], "49", course)  # the speed is still sent
 
     def test_handler_filters_and_forwards(self):
         class Fake:
